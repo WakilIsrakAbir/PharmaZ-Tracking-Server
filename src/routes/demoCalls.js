@@ -146,6 +146,11 @@ router.patch('/:id/demo-sent', validate({ params: idParams, body: demoSentBody }
 router.patch('/:id/call-again', validate({ params: idParams, body: callAgainBody }), async (req, res) => {
   const call = await findDemoCall(req.valid.params.id, req.user);
   call.callAgain = req.valid.body.callAgain;
+  if (call.callAgain) {
+    call.wantsDemo = false;
+    call.demoSent = false;
+    call.demoSentAt = null;
+  }
   await call.save();
   res.json({ data: await call.populate(LOGGED_BY) });
 });

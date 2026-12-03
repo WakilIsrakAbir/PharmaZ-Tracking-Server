@@ -44,6 +44,7 @@ export const demoCallInput = z
   })
   .transform((data) => ({
     ...data,
-    // If the client doesn't want a demo, demoSent is always false.
-    demoSent: data.wantsDemo ? data.demoSent : false,
+    // If callAgain is selected or the client doesn't want a demo, wantsDemo/demoSent are false.
+    wantsDemo: data.callAgain ? false : data.wantsDemo,
+    demoSent: data.callAgain || !data.wantsDemo ? false : data.demoSent,
   }));
