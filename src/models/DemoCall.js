@@ -1,14 +1,16 @@
 import mongoose from 'mongoose';
 import { z } from 'zod';
 
-import { optionalPhone, optionalText } from '../utils.js';
+import { optionalEmail, optionalPhone, optionalText } from '../utils.js';
 
 // One outbound demo call to a pharmacy: who we called, where they are, whether they want a demo,
 // whether the demo has been sent, and which support/admin person logged it.
 const demoCallSchema = new mongoose.Schema(
   {
     pharmacyName: { type: String, default: '', trim: true },
+    personName: { type: String, default: '', trim: true },
     phone: { type: String, default: null },
+    email: { type: String, default: '', trim: true, lowercase: true },
     location: { type: String, default: '', trim: true },
     wantsDemo: { type: Boolean, default: true, index: true },
     demoSent: { type: Boolean, default: false, index: true },
@@ -24,12 +26,14 @@ const demoCallSchema = new mongoose.Schema(
 );
 
 export const DemoCall = mongoose.model('DemoCall', demoCallSchema);
-DemoCall.searchFields = ['pharmacyName', 'location', 'notes'];
+DemoCall.searchFields = ['pharmacyName', 'personName', 'email', 'location', 'notes'];
 
 export const demoCallInput = z
   .object({
     pharmacyName: optionalText(120),
+    personName: optionalText(120),
     phone: optionalPhone,
+    email: optionalEmail,
     location: optionalText(200),
     wantsDemo: z.boolean().default(true),
     demoSent: z.boolean().default(false),
