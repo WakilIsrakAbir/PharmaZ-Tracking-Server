@@ -24,6 +24,7 @@ const listQuery = z.object({
   search: z.string().trim().max(80).optional(),
   demoSent: z.enum(['sent', 'not_sent']).optional(),
   wantsDemo: z.enum(['yes', 'no']).optional(),
+  callAgain: z.enum(['yes', 'no']).optional(),
   createdBy: objectId.optional(),
   from: dayField.optional(),
   to: dayField.optional(),
@@ -37,6 +38,10 @@ const listQuery = z.object({
 
 const demoSentBody = z.object({
   demoSent: z.boolean({ error: 'demoSent must be true or false.' }),
+});
+
+const callAgainBody = z.object({
+  callAgain: z.boolean({ error: 'callAgain must be true or false.' }),
 });
 
 const SORTS = {
@@ -58,11 +63,12 @@ async function findDemoCall(id, user) {
 }
 
 router.get('/', validate({ query: listQuery }), async (req, res) => {
-  const { search, demoSent, wantsDemo, createdBy, from, to, sort, page, limit } = req.valid.query;
+  const { search, demoSent, wantsDemo, callAgain, createdBy, from, to, sort, page, limit } = req.valid.query;
   const filter = allOf(
     visibleTo(req.user),
     searchFilter(search, DemoCall.searchFields),
     wantsDemo ? { wantsDemo: wantsDemo === 'yes' } : {},
+    callAgain ? { callAgain: callAgain === 'yes' } : {},
     createdBy ? { createdBy: new mongoose.Types.ObjectId(createdBy) } : {},
     dayRange('calledAt', from, to),
   );
@@ -133,6 +139,13 @@ router.patch('/:id/demo-sent', validate({ params: idParams, body: demoSentBody }
     call.demoSent = false;
     call.demoSentAt = null;
   }
+  await call.save();
+  res.json({ data: await call.populate(LOGGED_BY) });
+});
+
+router.patch('/:id/call-again', validate({ params: idParams, body: callAgainBody }), async (req, res) => {
+  const call = await findDemoCall(req.valid.params.id, req.user);
+  call.callAgain = req.valid.body.callAgain;
   await call.save();
   res.json({ data: await call.populate(LOGGED_BY) });
 });

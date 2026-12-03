@@ -14,6 +14,7 @@ const demoCallSchema = new mongoose.Schema(
     location: { type: String, default: '', trim: true },
     wantsDemo: { type: Boolean, default: true, index: true },
     demoSent: { type: Boolean, default: false, index: true },
+    callAgain: { type: Boolean, default: false, index: true },
     demoSentAt: { type: Date, default: null },
     notes: { type: String, default: '' },
     calledAt: { type: Date, required: true, index: true },
@@ -37,6 +38,7 @@ export const demoCallInput = z
     location: optionalText(200),
     wantsDemo: z.boolean().default(true),
     demoSent: z.boolean().default(false),
+    callAgain: z.boolean().default(false),
     notes: optionalText(2000),
     calledAt: z.coerce.date({ error: 'Please pick when the call was made.' }).optional(),
   })
