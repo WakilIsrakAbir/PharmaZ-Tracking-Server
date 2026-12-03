@@ -17,6 +17,7 @@ import { Doctor, doctorInput } from './models/Doctor.js';
 import { Pharmacy, pharmacyInput } from './models/Pharmacy.js';
 import authRoutes from './routes/auth.js';
 import calendarRoutes from './routes/calendar.js';
+import demoCallRoutes from './routes/demoCalls.js';
 import { recordRoutes } from './routes/records.js';
 import supportCallRoutes from './routes/supportCalls.js';
 import userRoutes from './routes/users.js';
@@ -55,6 +56,7 @@ api.use('/pharmacies', requireAuth, onboarding, recordRoutes(Pharmacy, pharmacyI
 api.use('/calendar', requireAuth, onboarding, calendarRoutes);                          // visits in a date range
 // Support: admins and the support team (support people only get the calls they logged).
 api.use('/support-calls', requireAuth, requireRole('admin', 'support'), supportCallRoutes); // the call log
+api.use('/demo-calls', requireAuth, requireRole('admin', 'support'), demoCallRoutes);       // outbound demo calls & tracker
 
 app.use('/api/v1', api);
 
