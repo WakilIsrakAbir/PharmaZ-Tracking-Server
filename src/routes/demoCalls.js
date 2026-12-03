@@ -22,7 +22,7 @@ const idParams = z.object({ id: objectId });
 
 const listQuery = z.object({
   search: z.string().trim().max(80).optional(),
-  demoSent: z.enum(['sent', 'not_sent']).optional(),
+  demoSent: z.enum(['sent', 'not_sent', 'call_again']).optional(),
   wantsDemo: z.enum(['yes', 'no']).optional(),
   callAgain: z.enum(['yes', 'no']).optional(),
   createdBy: objectId.optional(),
@@ -73,22 +73,34 @@ router.get('/', validate({ query: listQuery }), async (req, res) => {
     dayRange('calledAt', from, to),
   );
 
-  const demoFilter = demoSent ? allOf(filter, { demoSent: demoSent === 'sent' }) : filter;
+  const tabFilter =
+    demoSent === 'sent'
+      ? { demoSent: true }
+      : demoSent === 'not_sent'
+        ? { demoSent: false, callAgain: false }
+        : demoSent === 'call_again'
+          ? { callAgain: true }
+          : {};
+  const demoFilter = demoSent ? allOf(filter, tabFilter) : filter;
 
-  const [calls, perSent] = await Promise.all([
+  const [calls, perStatus] = await Promise.all([
     DemoCall.find(demoFilter)
       .collation({ locale: 'en', strength: 2 })
       .sort(SORTS[sort])
       .skip((page - 1) * limit)
       .limit(limit)
       .populate(LOGGED_BY),
-    DemoCall.aggregate([{ $match: filter }, { $group: { _id: '$demoSent', count: { $sum: 1 } } }]),
+    DemoCall.aggregate([
+      { $match: filter },
+      { $group: { _id: { demoSent: '$demoSent', callAgain: '$callAgain' }, count: { $sum: 1 } } },
+    ]),
   ]);
 
-  const counts = { all: 0, sent: 0, not_sent: 0 };
-  for (const { _id, count } of perSent) {
-    if (_id === true) counts.sent = count;
-    else counts.not_sent = count;
+  const counts = { all: 0, sent: 0, not_sent: 0, call_again: 0 };
+  for (const { _id, count } of perStatus) {
+    if (_id.callAgain) counts.call_again += count;
+    else if (_id.demoSent) counts.sent += count;
+    else counts.not_sent += count;
     counts.all += count;
   }
   const total = demoSent ? counts[demoSent] : counts.all;
