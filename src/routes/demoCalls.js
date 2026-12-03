@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { ApiError, validate } from '../middleware/errors.js';
 import { DemoCall, demoCallInput } from '../models/DemoCall.js';
 import { allOf } from '../models/shared.js';
-import { dayField, dayRange, objectId, pageMeta, pageQuery, searchFilter } from '../utils.js';
+import { dayField, dayRange, objectId, pageMeta, pageQuery } from '../utils.js';
 
 // /api/v1/demo-calls: outbound client demo calls & demo-sent tracker.
 // Admins and support team only (see app.js).
@@ -66,7 +66,7 @@ router.get('/', validate({ query: listQuery }), async (req, res) => {
   const { search, demoSent, wantsDemo, callAgain, createdBy, from, to, sort, page, limit } = req.valid.query;
   const filter = allOf(
     visibleTo(req.user),
-    searchFilter(search, DemoCall.searchFields),
+    phoneSearchFilter(search),
     wantsDemo ? { wantsDemo: wantsDemo === 'yes' } : {},
     callAgain ? { callAgain: callAgain === 'yes' } : {},
     createdBy ? { createdBy: new mongoose.Types.ObjectId(createdBy) } : {},
@@ -182,4 +182,14 @@ function assertNotInFuture(calledAt) {
   if (calledAt.getTime() > Date.now() + 60_000) {
     throw ApiError.validation({ calledAt: "The call can't be in the future." });
   }
+}
+
+// Partial phone-number search: strips formatting (spaces, dashes, +) and matches any digit substring.
+function phoneSearchFilter(search) {
+  const trimmed = (search ?? '').trim();
+  if (!trimmed) return {};
+  let digits = trimmed.replace(/\D/g, '');
+  if (!digits) return { _id: null };
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  return { phone: { $regex: digits.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') } };
 }

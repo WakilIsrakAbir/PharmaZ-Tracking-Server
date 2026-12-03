@@ -9,7 +9,7 @@ const demoCallSchema = new mongoose.Schema(
   {
     pharmacyName: { type: String, default: '', trim: true },
     personName: { type: String, default: '', trim: true },
-    phone: { type: String, default: null },
+    phone: { type: String, default: null, index: true },
     email: { type: String, default: '', trim: true, lowercase: true },
     location: { type: String, default: '', trim: true },
     wantsDemo: { type: Boolean, default: true, index: true },
@@ -27,7 +27,6 @@ const demoCallSchema = new mongoose.Schema(
 );
 
 export const DemoCall = mongoose.model('DemoCall', demoCallSchema);
-DemoCall.searchFields = ['pharmacyName', 'personName', 'email', 'location', 'notes'];
 
 export const demoCallInput = z
   .object({
