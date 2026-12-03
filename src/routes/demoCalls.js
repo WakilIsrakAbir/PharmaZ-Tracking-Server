@@ -22,7 +22,7 @@ const idParams = z.object({ id: objectId });
 
 const listQuery = z.object({
   search: z.string().trim().max(80).optional(),
-  demoSent: z.enum(['sent', 'not_sent', 'call_again']).optional(),
+  demoSent: z.enum(['sent', 'not_sent', 'call_again', 'not_interested']).optional(),
   wantsDemo: z.enum(['yes', 'no']).optional(),
   callAgain: z.enum(['yes', 'no']).optional(),
   createdBy: objectId.optional(),
@@ -77,10 +77,12 @@ router.get('/', validate({ query: listQuery }), async (req, res) => {
     demoSent === 'sent'
       ? { demoSent: true }
       : demoSent === 'not_sent'
-        ? { demoSent: false, callAgain: false }
+        ? { wantsDemo: true, demoSent: false, callAgain: false }
         : demoSent === 'call_again'
           ? { callAgain: true }
-          : {};
+          : demoSent === 'not_interested'
+            ? { wantsDemo: false, callAgain: false }
+            : {};
   const demoFilter = demoSent ? allOf(filter, tabFilter) : filter;
 
   const [calls, perStatus] = await Promise.all([
@@ -92,15 +94,16 @@ router.get('/', validate({ query: listQuery }), async (req, res) => {
       .populate(LOGGED_BY),
     DemoCall.aggregate([
       { $match: filter },
-      { $group: { _id: { demoSent: '$demoSent', callAgain: '$callAgain' }, count: { $sum: 1 } } },
+      { $group: { _id: { wantsDemo: '$wantsDemo', demoSent: '$demoSent', callAgain: '$callAgain' }, count: { $sum: 1 } } },
     ]),
   ]);
 
-  const counts = { all: 0, sent: 0, not_sent: 0, call_again: 0 };
+  const counts = { all: 0, sent: 0, not_sent: 0, call_again: 0, not_interested: 0 };
   for (const { _id, count } of perStatus) {
     if (_id.callAgain) counts.call_again += count;
     else if (_id.demoSent) counts.sent += count;
-    else counts.not_sent += count;
+    else if (_id.wantsDemo) counts.not_sent += count;
+    else counts.not_interested += count;
     counts.all += count;
   }
   const total = demoSent ? counts[demoSent] : counts.all;
