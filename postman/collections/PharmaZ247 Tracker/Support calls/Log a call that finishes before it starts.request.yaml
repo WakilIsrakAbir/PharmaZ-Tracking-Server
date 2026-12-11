@@ -9,7 +9,9 @@ body:
   type: json
   content: |-
     {
-      "description": "Only a description."
+      "description": "Only a description, and a finish time before the start.",
+      "calledAt": "2026-01-10T10:00:00+06:00",
+      "endedAt": "2026-01-10T09:30:00+06:00"
     }
 scripts:
   - type: afterResponse
@@ -17,7 +19,7 @@ scripts:
     code: |-
       pm.test('400 Bad Request', () => pm.response.to.have.status(400));
       const error = pm.response.json().error || {};
-      pm.test('names every missing field', () => {
+      pm.test('only the finish time is wrong: nothing else is required', () => {
         pm.expect(error.code).to.eql('VALIDATION_ERROR');
-        pm.expect(error.fields).to.include.all.keys('callerType', 'callerName', 'phone', 'problemTitle');
+        pm.expect(Object.keys(error.fields || {})).to.eql(['endedAt']);
       });

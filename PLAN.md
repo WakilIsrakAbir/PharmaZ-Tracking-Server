@@ -206,6 +206,15 @@ Shared pieces reused as they are: `PageHeader`, `Pagination`, `Select`, `useUrlP
 
 **What changed elsewhere.** The role list and `requireRole` (API), the sidebar menu per role, `Protected` with the roles that may open a page (`ONBOARDING_ROLES`, `SUPPORT_ROLES` in `lib/constants.js`), the page after sign-in (`homePage`), the Team page's role choice ("Change role" now offers the other two roles), and the API's role checks. Nothing changed for marketers, and admins only gained the call log in their menu.
 
+### 9.1 Support calls linked to doctors and pharmacies (11 Dec 2026)
+
+Full plan: `SUPPORT_CALL_LINK_PLAN.md` in the project folder. In short:
+
+- **Log a call** picks the caller from the database (`GET /support-calls/callers?type=&search=`: name, phone and place of every doctor / pharmacy, admin and support), which fills in the name and phone and links the call (`record`). Every field is optional now, and the call has a **finish time** (`endedAt`, later the same day).
+- **Save update with the Support status** shows *Problem*, *Description* and *Solved at this visit*. With a problem or description it writes a `SupportCall` (`source: 'visit'`, linked to the record, logged by the person saving, at the visit's time) and links it to the new history line (`history.supportCall`, populated, so the line always shows the call as it is now).
+- **One call everywhere:** the call log, the history line and the new **Support calls** card on the full details page (not in the dashboard panel, where the history already shows it; `GET /doctors|pharmacies/:id/support-calls`, `PATCH …/support-calls/:callId` for problem, description, Open ↔ Resolved, for whoever sees the record). Deleting an update keeps its call (Undo links it again); deleting a record keeps its calls, unlinked.
+- **Who sees what** is unchanged: a support person's log still only has the calls they logged, so support written by a marketer after a visit shows in the admins' log and on the record, not in another support person's log.
+
 ## 10. Next steps
 
 - **Going live:** done on Vercel (23 Oct 2026): the API at pharma-z-tracking-server.vercel.app, the web app deployed from the client repository. See the README, "Going live on Vercel".

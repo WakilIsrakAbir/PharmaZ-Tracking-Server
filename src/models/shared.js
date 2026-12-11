@@ -29,6 +29,9 @@ const historyFields = {
   steps: { type: new mongoose.Schema({ done: Number, total: Number }, { _id: false }), default: null },
   by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   at: { type: Date, default: Date.now },
+  // A Support update can write a support call (its problem and description): the call is kept in
+  // the call log, and the line shows it as it is now (populate it; see PEOPLE in routes/records.js).
+  supportCall: { type: mongoose.Schema.Types.ObjectId, ref: 'SupportCall', default: null },
 };
 
 const historyEntrySchema = new mongoose.Schema(

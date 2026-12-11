@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { sendRecordEmails } from '../email.js';
 import { requireAdmin } from '../middleware/auth.js';
 import { ApiError, validate } from '../middleware/errors.js';
+import { SupportCall, setCallStatus, supportCallChange } from '../models/SupportCall.js';
 import { User } from '../models/User.js';
 import {
   allOf,
@@ -22,6 +23,8 @@ import {
   visibleTo,
 } from '../models/shared.js';
 import {
+  CALL_STATUSES,
+  CALL_STATUS_MESSAGE,
   STATUSES,
   STATUS_MESSAGE,
   dayField,
@@ -52,6 +55,8 @@ import {
 //   DELETE /:id/history/:at admins only: delete one update from the history (?dryRun=true says what
 //                           would change); the calendar follows
 //   POST   /:id/history/restore  admins only: "Undo", puts a deleted update back
+//   GET    /:id/support-calls          the support calls linked to this record (call log + Support updates)
+//   PATCH  /:id/support-calls/:callId  change one of them: problem, description, Open ↔ Resolved
 //   DELETE /:id             admins only
 //
 // Marketing people only see and change the forms they submitted or were assigned to; admins see
@@ -132,7 +137,19 @@ const statusBody = z.object({
   implementationSteps: stepsInput.optional(),
   // Admins only: who goes on the visit this update sets ([] for the onboarding team).
   visitTeam: assigneeList.optional(),
+  // With the Support status: the support given at this visit. It is written to the call log too
+  // (a SupportCall linked to this record), and the history line shows it.
+  supportCall: z
+    .object({
+      problemTitle: optionalText(120),
+      description: optionalText(2000),
+      status: z.enum(CALL_STATUSES, { error: CALL_STATUS_MESSAGE }).default('resolved'), // usually solved at the visit
+    })
+    .optional(),
 });
+
+// One support call of a record.
+const callParams = z.object({ id: objectId, callId: objectId });
 
 // The whole list of assigned people, sent each time (an empty list unassigns everyone).
 const assigneesBody = z.object({ assignees: assigneeList });
@@ -155,7 +172,11 @@ const PEOPLE = [
   { path: 'assignedTo.user', select: 'name phone role' },
   { path: 'visitTeams.assignedTo.user', select: 'name phone role' },
   { path: 'history.by', select: 'name' },
+  { path: 'history.supportCall', select: 'problemTitle description status' }, // as it is now, wherever it was changed
 ];
+
+// Who logged a support call.
+const LOGGED_BY = { path: 'createdBy', select: 'name phone' };
 
 export function recordRoutes(Model, input) {
   const router = Router();
@@ -245,8 +266,9 @@ export function recordRoutes(Model, input) {
   // "Save update" in the details panel. An admin also says who goes on the visit it sets (`visitTeam`).
   router.patch('/:id/status', validate({ params: idParams, body: statusBody }), async (req, res) => {
     const record = await findRecord(req.valid.params.id, req.user);
-    const { status, visitDate = record.visitDate, note, implementationSteps, visitTeam } = req.valid.body;
+    const { status, visitDate = record.visitDate, note, implementationSteps, visitTeam, supportCall: support } = req.valid.body;
     if (visitTeam && req.user.role !== 'admin') throw new ApiError(403, 'Only an admin can choose who goes on a visit.');
+    const givesSupport = status === 'support' && Boolean(support?.problemTitle || support?.description);
     assertVisitNotInPast(req.user, visitDate, record.visitDate);
     // Without `visitEndDate`, the end time stays while the visit keeps its start; a visit that moves
     // to a new start has no end time until one is given.
@@ -270,18 +292,44 @@ export function recordRoutes(Model, input) {
     record.visitEndDate = visitEndDate;
     if (implementationSteps) record.implementationSteps = updatedSteps(record.implementationSteps, implementationSteps);
 
-    // The history gets a line for what it shows: a new status, visit or end time, a note, or a new
-    // count of steps done (while in Implementation, the line remembers it). Changing only the steps'
-    // titles or the days they were done, or who goes, adds no line.
+    // Support given at this visit (Support status, with a problem or a description): a call in the
+    // call log, linked to this record, logged by the person saving, at the visit's time.
+    const call = givesSupport
+      ? new SupportCall({
+          callerType: kind,
+          record: record._id,
+          source: 'visit',
+          callerName: record.name,
+          phone: record.phone ?? '',
+          problemTitle: support.problemTitle,
+          description: support.description,
+          calledAt: visitDate,
+          endedAt: visitEndDate,
+          createdBy: req.user._id,
+        })
+      : null;
+    if (call) setCallStatus(call, support.status);
+
+    // The history gets a line for what it shows: a new status, visit or end time, a note, a support
+    // call, or a new count of steps done (while in Implementation, the line remembers it). Changing
+    // only the steps' titles or the days they were done, or who goes, adds no line.
     const steps = stepProgress(status, record.implementationSteps);
-    if (moved || note || !sameProgress(progressBefore, steps)) {
-      record.history.push({ status, visitDate, visitEndDate, note, steps, by: req.user._id });
+    if (moved || note || call || !sameProgress(progressBefore, steps)) {
+      record.history.push({ status, visitDate, visitEndDate, note, steps, by: req.user._id, supportCall: call?._id ?? null });
     }
     // A rescheduled visit keeps who goes; then the admin's choice, if one was sent, for this visit.
     const day = dhakaDay(visitDate);
     followMovedVisit(record, visitBefore);
     if (visitTeam) setVisitTeam(record, day, await resolveAssignees(visitTeam));
-    await record.save();
+    // The call first, so the history never points at a call that wasn't saved; it goes again if the
+    // record can't be saved.
+    if (call) await call.save();
+    try {
+      await record.save();
+    } catch (error) {
+      if (call) await call.deleteOne().catch(() => {});
+      throw error;
+    }
     await record.populate(PEOPLE);
     const team = goingOn(record, day).map(assigneeJson);
 
@@ -293,7 +341,8 @@ export function recordRoutes(Model, input) {
     let email;
     if (moved) {
       const recipients = isOver(visit) ? [] : peopleToTell(record, [day], req.user);
-      email = await sendRecordEmails({ record, type: kind, recipients, by: req.user, reason: 'status', change: { previousStatus, note, team: namesOf(team) } });
+      const emailNote = note || (call ? ['Support:', call.problemTitle, call.description].filter(Boolean).join(' ') : '');
+      email = await sendRecordEmails({ record, type: kind, recipients, by: req.user, reason: 'status', change: { previousStatus, note: emailNote, team: namesOf(team) } });
     } else {
       const added = isOver(visit) ? [] : team.filter((person) => !teamBefore.some((old) => old.email === person.email));
       email = await sendRecordEmails({ record, type: kind, recipients: added, by: req.user, reason: 'visit', change: { day, visit, team: namesOf(team) } });
@@ -403,9 +452,34 @@ export function recordRoutes(Model, input) {
     res.json({ data: record, meta: { change, email } });
   });
 
+  // The support calls linked to this record, newest first: those logged in the call log and those
+  // written by a Support update. Whoever sees the record sees all of them (a marketing person has no
+  // call log, so this is where they follow the support given).
+  router.get('/:id/support-calls', validate({ params: idParams }), async (req, res) => {
+    const record = await findRecord(req.valid.params.id, req.user);
+    const calls = await SupportCall.find({ callerType: kind, record: record._id }).sort({ calledAt: -1, _id: -1 }).limit(100).populate(LOGGED_BY);
+    res.json({ data: calls });
+  });
+
+  // Change a support call from the record's page or the dashboard: its problem, description, or
+  // Open ↔ Resolved. The call log and the history show the change too (it is the same call).
+  router.patch('/:id/support-calls/:callId', validate({ params: callParams, body: supportCallChange }), async (req, res) => {
+    const { id, callId } = req.valid.params;
+    const record = await findRecord(id, req.user);
+    const call = await SupportCall.findOne({ _id: callId, callerType: kind, record: record._id });
+    if (!call) throw new ApiError(404, "We couldn't find that support call. It may have been deleted.");
+    const { status, ...text } = req.valid.body;
+    for (const [field, value] of Object.entries(text)) if (value !== undefined) call[field] = value;
+    if (status) setCallStatus(call, status);
+    await call.save();
+    res.json({ data: await call.populate(LOGGED_BY) });
+  });
+
   router.delete('/:id', requireAdmin, validate({ params: idParams }), async (req, res) => {
     const record = await Model.findByIdAndDelete(req.valid.params.id);
     if (!record) throw new ApiError(404, `We couldn't find that ${kind}.`);
+    // Its support calls stay in the call log (they happened), no longer linked to anything.
+    await SupportCall.updateMany({ callerType: kind, record: record._id }, { record: null });
     res.status(204).end();
   });
 
@@ -474,8 +548,9 @@ function updateSpan(history, at) {
 }
 
 // A history line as plain values, to move between the history and the deleted lines.
-function plainLine({ status, visitDate, visitEndDate, note, steps, by, at }) {
-  return { status, visitDate, visitEndDate: visitEndDate ?? null, note, steps: steps ? { done: steps.done, total: steps.total } : null, by, at };
+function plainLine({ status, visitDate, visitEndDate, note, steps, by, at, supportCall }) {
+  const line = { status, visitDate, visitEndDate: visitEndDate ?? null, note, steps: steps ? { done: steps.done, total: steps.total } : null, by, at };
+  return { ...line, supportCall: idOf(supportCall) }; // the call stays in the log; Undo links it again
 }
 
 // An account's id, whether it is populated ({ _id, name }) or not.

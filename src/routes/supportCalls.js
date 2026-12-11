@@ -3,7 +3,9 @@ import mongoose from 'mongoose';
 import { z } from 'zod';
 
 import { ApiError, validate } from '../middleware/errors.js';
-import { SupportCall, supportCallInput } from '../models/SupportCall.js';
+import { Doctor } from '../models/Doctor.js';
+import { Pharmacy } from '../models/Pharmacy.js';
+import { SupportCall, setCallStatus, supportCallInput } from '../models/SupportCall.js';
 import { allOf } from '../models/shared.js';
 import {
   CALLER_TYPES,
@@ -15,12 +17,14 @@ import {
   pageMeta,
   pageQuery,
   searchFilter,
+  visitEndProblem,
 } from '../utils.js';
 
 // /api/v1/support-calls: the support team's call log. Admins and support people only (see app.js).
 //
 //   GET    /             one page of the log (?page= ?limit=), filtered (?search= ?status= ?type=
 //                        ?createdBy= ?from= ?to=) and sorted (?sort=), with counts per status
+//   GET    /callers      doctors or pharmacies in the database, for "Log a call" (?type= ?search=)
 //   POST   /             log a call
 //   GET    /:id          one call
 //   PUT    /:id          save the edited call
@@ -29,6 +33,8 @@ import {
 //
 // A support person only sees, changes and deletes the calls they logged; anyone else's call answers
 // 404, exactly as if it didn't exist. An admin sees every call and can do everything.
+// A call linked to a doctor or pharmacy (`record`) also shows on its details page, where whoever
+// sees that record can update it (see /:id/support-calls in routes/records.js).
 
 const router = Router();
 const idParams = z.object({ id: objectId });
@@ -45,6 +51,14 @@ const listQuery = z.object({
 });
 
 const statusBody = z.object({ status: z.enum(CALL_STATUSES, { error: CALL_STATUS_MESSAGE }) });
+
+const callersQuery = z.object({
+  type: z.enum(CALLER_TYPES, { error: 'Type must be doctor or pharmacy.' }).default('pharmacy'),
+  search: z.string().trim().max(80).optional(),
+});
+
+// The doctors and pharmacies a call can be linked to (callerType → model).
+const MODELS = { doctor: Doctor, pharmacy: Pharmacy };
 
 const SORTS = {
   called_desc: { calledAt: -1, _id: -1 }, // the latest call first (the default)
@@ -96,11 +110,29 @@ router.get('/', validate({ query: listQuery }), async (req, res) => {
   res.json({ data: calls, meta: { counts, ...pageMeta(req.valid.query, total) } });
 });
 
+// "Log a call": the doctors or pharmacies whose name, phone or place matches, so picking one fills
+// in the name and phone and links the call to it. Every record, not only the person's own: the
+// support team has to find any live customer. Only what the form needs is sent.
+router.get('/callers', validate({ query: callersQuery }), async (req, res) => {
+  const { type, search } = req.valid.query;
+  const Model = MODELS[type];
+  const fields = type === 'doctor' ? 'name phone chamberName address' : 'name phone ownerName area district';
+  const records = await Model.find(searchFilter(search, Model.searchFields))
+    .collation({ locale: 'en', strength: 2 })
+    .sort({ name: 1, _id: 1 })
+    .limit(20)
+    .select(fields)
+    .lean();
+  res.json({ data: records.map((record) => callerJson(type, record)) });
+});
+
 router.post('/', validate({ body: supportCallInput }), async (req, res) => {
   const { status, calledAt = new Date(), ...values } = req.valid.body;
   assertNotInFuture(calledAt);
-  const call = new SupportCall({ ...values, calledAt, createdBy: req.user._id });
-  setStatus(call, status);
+  assertEndAfterStart(calledAt, values.endedAt);
+  await assertRecordExists(values.callerType, values.record);
+  const call = new SupportCall({ ...values, calledAt, source: 'call', createdBy: req.user._id });
+  setCallStatus(call, status);
   await call.save();
   res.status(201).json({ data: await call.populate(LOGGED_BY) });
 });
@@ -110,13 +142,16 @@ router.get('/:id', validate({ params: idParams }), async (req, res) => {
   res.json({ data: await call.populate(LOGGED_BY) });
 });
 
-// The whole form again. Leaving `calledAt` out keeps the saved moment.
+// The whole form again. Leaving `calledAt` out keeps the saved moment. Where the call came from
+// (`source`) never changes.
 router.put('/:id', validate({ params: idParams, body: supportCallInput }), async (req, res) => {
   const call = await findCall(req.valid.params.id, req.user);
   const { status, calledAt = call.calledAt, ...values } = req.valid.body;
   assertNotInFuture(calledAt);
+  assertEndAfterStart(calledAt, values.endedAt);
+  await assertRecordExists(values.callerType, values.record);
   call.set({ ...values, calledAt });
-  setStatus(call, status);
+  setCallStatus(call, status);
   await call.save();
   res.json({ data: await call.populate(LOGGED_BY) });
 });
@@ -124,7 +159,7 @@ router.put('/:id', validate({ params: idParams, body: supportCallInput }), async
 // "Mark as resolved" / "Reopen".
 router.patch('/:id/status', validate({ params: idParams, body: statusBody }), async (req, res) => {
   const call = await findCall(req.valid.params.id, req.user);
-  setStatus(call, req.valid.body.status);
+  setCallStatus(call, req.valid.body.status);
   await call.save();
   res.json({ data: await call.populate(LOGGED_BY) });
 });
@@ -142,9 +177,26 @@ function assertNotInFuture(calledAt) {
   if (calledAt.getTime() > Date.now() + 60_000) throw ApiError.validation({ calledAt: "The call can't be in the future." });
 }
 
-// Resolved remembers when it was resolved; reopening forgets it. A call that was already resolved keeps its moment.
-function setStatus(call, status) {
-  if (status === 'resolved' && call.status !== 'resolved') call.resolvedAt = new Date();
-  if (status === 'open') call.resolvedAt = null;
-  call.status = status;
+// The finish time, when given, is later than the start, on the same day. (The input checks it too
+// when the start is sent; this also covers a start left out, when the saved one is kept.)
+function assertEndAfterStart(calledAt, endedAt) {
+  const problem = visitEndProblem(calledAt, endedAt);
+  if (problem) throw ApiError.validation({ endedAt: problem.replace('end time', 'finish time') });
+}
+
+// A call linked to a doctor or pharmacy: it must be in the database.
+async function assertRecordExists(type, id) {
+  if (!id) return;
+  if (!(await MODELS[type].exists({ _id: id }))) {
+    throw ApiError.validation({ record: `We couldn't find that ${type} in the database. Pick it again, or just type the name.` });
+  }
+}
+
+// One doctor or pharmacy in the "Log a call" search: { id, type, name, phone, subtitle }.
+function callerJson(type, record) {
+  const subtitle =
+    type === 'doctor'
+      ? [record.chamberName, record.address].filter(Boolean).join(' · ')
+      : [record.ownerName && `Owner: ${record.ownerName}`, record.area, record.district].filter(Boolean).join(' · ');
+  return { id: String(record._id), type, name: record.name, phone: record.phone ?? '', subtitle };
 }

@@ -17,6 +17,7 @@ export const PHARMACY_TYPES = ['single', 'chain'];
 export const CALLER_TYPES = ['doctor', 'pharmacy'];   // who called
 export const CALL_STATUSES = ['open', 'resolved'];
 export const CALL_STATUS_MESSAGE = 'Status must be Open or Resolved.';
+export const CALL_SOURCES = ['call', 'visit'];        // logged in the call log, or by a Support update after a visit
 
 // ---------------------------------------------------------------------------
 // Days in Dhaka time (visits are planned by the calendar day in Bangladesh)
